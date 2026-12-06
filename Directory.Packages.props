@@ -9,7 +9,7 @@
     <PackageVersion Include="Microsoft.Windows.Console.ConPTY" Version="1.25.261109001" />
     <!-- Tests -->
     <PackageVersion Include="Porta.Pty" Version="2.2.4" />
-    <PackageVersion Include="TUnit" Version="1.85.7" />
+    <PackageVersion Include="TUnit" Version="1.87.12" />
     <!--
       Out-of-band ConPTY (conpty.dll + OpenConsole.exe) for the Windows tests and samples only. MiniPty itself ships no
       binary and takes no dependency: an application supplies the package and opts in with PtyStartInfo.ConPty. This is
