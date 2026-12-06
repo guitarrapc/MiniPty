@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Runs the flood probe's scenarios (src/MiniPty.Benchmarks/FloodProbe.cs) on this Unix machine, MiniPty beside
-# Porta.Pty where Porta.Pty runs, and prints one markdown report: the Linux and FreeBSD figures in
-# .github/docs/specs/platform_support.md were taken the same way, so a macOS run lines up with them.
+# Porta.Pty where Porta.Pty runs, and prints one markdown report, so runs on different Unix machines line up.
 #
 # Usage: scripts/flood-probe-matrix.sh [rounds] > flood-$(uname -s).md
 #   rounds: how many times each throughput case runs, alternating the libraries (default 2).

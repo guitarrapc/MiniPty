@@ -86,4 +86,4 @@ dotnet run --project samples/TuiDemo -c Release -- --smoke
 dotnet publish samples/TuiDemo -c Release -r win-x64 --self-contained true -p:PublishAot=true -o samples/TuiDemo/bin/aot   # any RID
 ```
 
-`--smoke` needs no interactive terminal. It drives the TUI inside a PTY, then the whole host (with `PtyConsoleInput.Attach`, the inherited cursor, input forwarding, and size sync) inside an outer PTY, and checks the interpreted screen through [samples/TerminalEmulator](../TerminalEmulator). CI runs it under NativeAOT on Linux, Windows, and macOS. What building and testing this sample taught is in [console.md](../../.github/docs/specs/console.md#tui-sample-validation-lessons-2026-10-28).
+`--smoke` needs no interactive terminal. It drives the TUI inside a PTY, then the whole host (with `PtyConsoleInput.Attach`, the inherited cursor, input forwarding, and size sync) inside an outer PTY, and checks the interpreted screen through [samples/TerminalEmulator](../TerminalEmulator). CI runs it under NativeAOT on Linux, Windows, and macOS. What building and testing this sample taught is in [console.md](../../.github/docs/specs/console.md#tui-sample-validation-lessons).

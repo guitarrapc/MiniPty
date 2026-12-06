@@ -1,12 +1,12 @@
 # Capture Specification
 
-Implemented contract for the **MiniPty.Capture** package.
+Contract of the **MiniPty.Capture** package.
 
 ## Purpose
 
-`MiniPty.Capture` observes a PTY execution from outside the child. Output is read while the process runs, and each output read becomes a timestamped chunk.
+`MiniPty.Capture` observes a PTY run from outside the child. It reads output while the child runs, and each read becomes a timestamped chunk.
 
-MiniPty does not define a recording format. Consumers build timelines or artifacts from `Chunks`. Optional display helpers are for host-readable output, not recording.
+MiniPty defines no recording format. Consumers build timelines or artifacts from `Chunks`. The display helpers make output readable on a host. They are not a recording format.
 
 ## API Contract
 
@@ -20,24 +20,28 @@ PtyCaptureResult result = await PtyCapture.RunAsync(startInfo, options);
 // result.GetTextChunks() - PtyCaptureTextChunk(TimeSpan Time, ReadOnlyMemory<char> Text)
 ```
 
-- `PtyCaptureOptions.Completion` wraps `PtyCompleteOptions`, so `MaxOutputBytes` bounds a capture as it bounds `CompleteAsync` ([Output limit](completion.md#output-limit)). Each chunk adds its time and slice to the result: 17,500 chunks for a 64 MiB flood on Windows, and 81,000–84,000 for 256 MiB on Linux.
-- `PtyCaptureOptions.TimeProvider` supplies the clock for chunk timestamps. Default is `TimeProvider.System`.
-- Each chunk's `Time` is the elapsed time from session start, immediately after `Pty.Start`, to the completion of the read that produced it. With `TimeProvider.System` the read's own timestamp is used; another provider is asked when the read is delivered, which is the same moment for output read after capture attached. Output read before capture attached is timestamped on delivery; a read that completed before the origin counts as zero. Chunk times never decrease: a read already in flight when capture attached is delivered after that earlier output and takes its time.
-- The session is disposed when `RunAsync` completes. Disposal ends the child if it is still running (see [Core session](core_session.md)).
-- Merged `Output`, decoded text, `ExitCode`, and `ExitStatus` are stable results. The session is disposed by then, so `ExitStatus` is where a caller learns that a signal ended the child. Chunk count and split points follow output reads, and are not compatibility guarantees: reads that follow one another within 500 µs join one chunk, up to 4 KiB and 2 ms from its first read, whose time is that first read's.
+| Rule | Behavior |
+|---|---|
+| Options | `PtyCaptureOptions.Completion` wraps `PtyCompleteOptions`. `MaxOutputBytes` bounds a capture as it bounds `CompleteAsync` ([Output limit](completion.md#output-limit)). Each chunk adds its time and its slice to the result. |
+| Clock | `PtyCaptureOptions.TimeProvider` supplies the clock. The default is `TimeProvider.System`, which uses the read's own timestamp. Another provider is asked when the read is delivered, which is the same moment for output read after capture attached. |
+| Chunk time | Elapsed time from session start (right after `Pty.Start`) to the end of the read that produced the chunk. Chunk times never decrease. |
+| Early output | Output read before capture attached is timestamped when it is delivered. A read that ended before the origin counts as zero. |
+| Session | `RunAsync` disposes the session before it returns. Disposal ends the child if it still runs ([Core session](core_session.md)). |
+| Stable results | `Output`, the decoded text, `ExitCode`, and `ExitStatus`. `ExitStatus` is where a caller learns that a signal ended the child. |
+| Not guaranteed | Chunk count and split points. They follow output reads. Reads that follow each other closely join one chunk, which takes the time of its first read (currently within 500 µs, up to 4 KiB and 2 ms). |
 
-PTY output is a raw byte stream. Capture APIs do not normalize newlines or strip control sequences by default; sequences may span chunk boundaries.
+PTY output is a raw byte stream. Capture does not normalize newlines or strip control sequences. A sequence can span two chunks.
 
 ## Relationship To Core
 
-Timestamped chunks are not part of `MiniPty` core. Core callers use streams and completion results; capture callers opt into timestamped observation by referencing `MiniPty.Capture`.
+Timestamped chunks are not part of `MiniPty` core. Core callers use streams and completion results. Capture callers opt in by referencing `MiniPty.Capture`.
 
-Capture is a one-shot completion consumer, not a second persistent consumer layered over `ReadOutputAsync`: it attaches a sink that the session's output driver writes into right after each read, on the thread that completed the read. Timestamping and decoding stay in **MiniPty.Capture**; lifecycle, stdin, exit wait, and post-exit drain remain owned by the shared completion orchestration.
+Capture is a one-shot completion consumer, not a second consumer over `ReadOutputAsync`. It attaches a sink that the session writes into right after each read, on the thread that completed the read. Capture owns timestamping and decoding. The shared completion code owns lifecycle, stdin, the exit wait, and the post-exit drain.
 
 ## Lessons Learned
 
-- Start the output pump before waiting for child exit. Waiting for the pump to reach EOF before polling exit deadlocks when a large-output child fills the PTY pipe.
-- `OutputDrainGrace` is post-exit drain. Closing the transport while the child is still running caused truncated output and platform-specific failures; exit is observed first, then the bounded drain may close a stalled transport.
-- Capture allocation work must not weaken `ReadOutputAsync` backpressure or turn chunk boundaries into a public contract. Writing where output is read keeps capture free of a consumer thread and of per-read hand-off costs, and collecting in pooled segments without per-thread caches keeps its cost independent of the thread that writes.
-- Timestamp at the read, not at the consumer. Delivering right after each read makes chunk times read-completion times, the moment output became available, independent of how quickly anything consumes it. The Windows driver and the Unix loop publish each read as it completes, and the sink joins close reads itself (below), keeping the first read's time, as the reader threads' coalescing windows did before them. On Windows a read's time is taken when MiniPty's I/O thread handles its completion, so a starved thread pool delays the delivery but not the time.
-- Join close reads in the sink once the driver no longer does. The Windows driver publishes each ConPTY slice as it completes (the Unix loop each read, too), so a sink written once per read recorded one chunk per slice again: 4.7 KB more per 32 KiB capture, 9.3 KB with text. The sink joins a read into the previous chunk when it follows within 500 µs, the chunk is younger than 2 ms, and it stays within 4 KiB, the windows the reader threads used to join Windows reads with, decided from the reads' timestamps as each arrives, so nothing is held back and no timer runs. Output delivered on attach has no read timestamp and never joins, so the backlog and the read in flight stay apart as before.
+- **Read output while you wait for exit.** A child with large output fills the PTY buffer and blocks. A run that waits for end of output before it waits for exit deadlocks.
+- **`OutputDrainGrace` starts at exit.** Closing the transport while the child still ran truncated output. Observe exit first, then let the bounded drain close a stalled transport.
+- **Capture must not change the core contract.** It must not weaken `ReadOutputAsync` backpressure or make chunk boundaries public. A sink written where output is read needs no consumer thread and no per-read hand-off. Pooled segments without per-thread caches keep its cost the same on any thread.
+- **Timestamp at the read, not at the consumer.** A chunk time is then the moment output became available, whatever the consumer's speed. A starved thread pool delays delivery, not the time.
+- **Join close reads in the sink.** Drivers publish each read as it completes, so a sink that records each write records one chunk per ConPTY slice. The sink joins reads by their timestamps as they arrive, so it holds nothing back and needs no timer.

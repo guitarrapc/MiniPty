@@ -331,7 +331,7 @@ MiniPty cannot change either behavior. Terminal emulators on these builds should
 dotnet add package Microsoft.Windows.Console.ConPTY --version 1.25.260930003
 ```
 
-MiniPty's build targets copy `OpenConsole.exe` where `conpty.dll` looks for it: beside it, or, for a 32-bit application, into a subdirectory per Windows architecture, because a 32-bit application on 64-bit Windows needs the 64-bit host. Both run native code with your application's permissions. Store them with the same protection as your application binaries. Update the package to receive security fixes ([details and measurements](.github/docs/specs/core_session.md#out-of-band-conpty)).
+MiniPty's build targets copy `OpenConsole.exe` where `conpty.dll` looks for it: beside it, or, for a 32-bit application, into a subdirectory per Windows architecture, because a 32-bit application on 64-bit Windows needs the 64-bit host. Both run native code with your application's permissions. Store them with the same protection as your application binaries. Update the package to receive security fixes ([details](.github/docs/specs/core_session.md#out-of-band-conpty)).
 
 ```csharp
 using MiniPty;

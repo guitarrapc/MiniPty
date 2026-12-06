@@ -14,7 +14,7 @@
 // which includes the client side of the loopback socket. Latency rows report a keystroke's echo: after idle, right after a
 // 5 KiB tail, and right after a prompt-like run of small writes, and how long a 6 KiB repaint's tail waits behind its head.
 //
-// The numbers it prints are recorded in .github/docs/specs/terminal.md (Output frames).
+// The burst rules these numbers test are in .github/docs/specs/terminal.md (Output frames).
 
 using System.Diagnostics;
 using System.Net;

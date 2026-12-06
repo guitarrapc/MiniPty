@@ -6,7 +6,7 @@ User-facing specification entry point for **MiniPty**, **MiniPty.Capture**, **Mi
 
 Many CLI tools and terminal UIs behave differently when stdout is not a TTY: they disable color, skip animations, or refuse to run. A pseudo-terminal gives the child real terminal semantics while the parent reads and writes a byte stream.
 
-MiniPty exists as a **standalone, NativeAOT-friendly** library so any .NET program can spawn PTY children without winpty or a helper process running beside each session. Windows needs nothing beyond the OS, Linux (and FreeBSD, which is experimental) needs a small native shim, and macOS also ships a launcher that replaces itself with the child ([platform_support.md](specs/platform_support.md), [README](../../README.md#native-files)). Observation semantics are split into **MiniPty.Capture** so core callers that only need streams and exit codes are not forced to depend on capture types.
+MiniPty is a **standalone, NativeAOT-friendly** library. Any .NET program can spawn PTY children with it, without winpty and without a helper process beside each session. Windows needs nothing beyond the OS. Linux and FreeBSD (experimental) need a small native shim. macOS also ships a launcher that replaces itself with the child ([platform_support.md](specs/platform_support.md), [README](../../README.md#native-files)). Timestamped observation lives in **MiniPty.Capture**, so core callers that need only streams and exit codes do not depend on capture types.
 
 ## Use Cases
 
@@ -46,9 +46,9 @@ flowchart TB
 | Human types on the host terminal (vim, etc.) | **MiniPty** + **MiniPty.Console** (+ your `ReadOutputAsync` for display/record) |
 | Backend PTY for xterm.js / editor terminals (push events, flow control, WebSocket) | **MiniPty** + **MiniPty.Terminal** |
 
-**MiniPty.Capture**, **MiniPty.Console**, and **MiniPty.Terminal** are optional add-ons. All depend on core only; Console does not read PTY output; Terminal owns its session's output exclusively.
+**MiniPty.Capture**, **MiniPty.Console**, and **MiniPty.Terminal** are optional add-ons. Each depends on core only. Console does not read PTY output. Terminal is the only reader of its session's output.
 
-MiniPty.Capture and MiniPty.Terminal use MiniPty's internals but declare MiniPty with a lower bound only. That is deliberate: the packages are released and updated together, so no exact version pin is needed.
+MiniPty.Capture and MiniPty.Terminal use MiniPty's internals but declare MiniPty with a lower bound only. This is deliberate: the packages are released together, so they need no exact version pin.
 
 ## Implemented Scope
 
@@ -63,7 +63,7 @@ MiniPty.Capture and MiniPty.Terminal use MiniPty's internals but declare MiniPty
 | Understand supported OS targets and public platform guarantees | [Platform support](specs/platform_support.md) |
 | Persistent transport sample (`ReadOutputAsync` command loop) | [samples/SingleFiles/Interactive.cs](../../samples/SingleFiles/Interactive.cs) |
 | Attach host terminal input to an existing `PtySession` (use case 3) | [Console](specs/console.md) |
-| Exit status with Unix termination signal; `Kill(PtySignal)` | [Core session](specs/core_session.md) |
+| Exit status with the Unix termination signal, and `Kill(PtySignal)` | [Core session](specs/core_session.md) |
 | Interrupt the child with a written Ctrl+C, also from a Windows host that ignores Ctrl+C | [Core session](specs/core_session.md#ctrlc) |
 | Tell whether a Unix child reads a password (`InputMode`: echo and canonical mode) | [Core session](specs/core_session.md#session-contract) |
 | Run on the out-of-band ConPTY an application supplies on Windows (`PtyStartInfo.ConPty`, `ConPtyLibrary`), with `Clear()` | [Core session](specs/core_session.md#out-of-band-conpty) |
@@ -80,15 +80,15 @@ MiniPty.Capture and MiniPty.Terminal use MiniPty's internals but declare MiniPty
 ## Out of Scope For The Current Implementation
 
 - Terminal emulation, TUI replay, or faithful screen-buffer rendering
-- Cast / asciinema recording (embedder responsibility; scenetake for example)
+- Cast or asciinema recording. That is the embedder's job, for example scenetake's.
 - Shipping or downloading ConPTY binaries: the out-of-band ConPTY is supplied by the application ([Out-of-band ConPTY](specs/core_session.md#out-of-band-conpty)), and `Clear()` is a no-op on the in-box ConPTY, which exposes no clear operation
 - Remote shells (`ssh`)
 - Spilling capture to disk when memory is exhausted
 - Capture tuning such as max chunk size or chunk timestamp modes
 - Unix uid/gid spawn and `openpty` without spawning a child
-- XON/XOFF string interception in core; frontend bridges use pause/resume and ACK watermarks
+- XON/XOFF interception in core. The frontend bridges use pause/resume and ACK watermarks instead.
 
-Implemented contracts and durable design decisions live in [specs/](specs/); OS-specific lessons live in [references/](references/). Completed milestone plans are intentionally retired after their relevant WHAT, WHY, and lessons are incorporated here.
+Contracts and durable design decisions live in [specs/](specs/). OS-level details and their measurements live in [references/](references/). A spec states WHAT and WHY and keeps lessons learned as short rules. Implementation history stays in git. Completed milestone plans are retired once their WHAT, WHY, and lessons are in the specs.
 
 ## Related Documents
 
