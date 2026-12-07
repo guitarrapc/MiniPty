@@ -8,6 +8,10 @@
 
 A cross-platform, NativeAOT-ready pseudo-terminal (PTY) library for .NET that hosts thousands of shells per process for browsers, editors, and AI agents.
 
+![A full-screen TUI with colors, Japanese text, and mouse drags, running in a MiniPty session](https://raw.githubusercontent.com/guitarrapc/MiniPty/main/assets/tuidemo.svg)
+
+The [TuiDemo](samples/TuiDemo) sample, recorded with [scenetake](https://github.com/guitarrapc/scenetake), a terminal demo recorder built on MiniPty.
+
 **Motivation**
 
 I needed a PTY library for high-performance NativeAOT projects. MiniPty provides a simple API, no third-party dependencies, and in-process backends built for NativeAOT publishing.

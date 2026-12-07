@@ -1,15 +1,18 @@
-# README demo: the TuiDemo sample's --autoplay tour, recorded with scenetake (https://github.com/guitarrapc/scenetake).
-# Run from the repository root on Linux (WSL works):
+# yaml-language-server: $schema=https://raw.githubusercontent.com/guitarrapc/scenetake/main/schema/scenario.schema.json
+# README demo: the TuiDemo sample's --autoplay tour, recorded with scenetake 1.5.0 or later
+# (https://github.com/guitarrapc/scenetake). Run from the repository root on Linux (WSL works):
 #
-#   scenetake --format svg --max-fps 10 assets/tuidemo.yaml
+#   scenetake assets/tuidemo.yaml
 #
-# It writes assets/tuidemo.svg, which the README shows, and assets/tuidemo.cast (ignored by git: its header
-# records the local shell). The build runs in `pre`, outside the recording. The TUI animates at 10 frames per
-# second, so --max-fps 10 loses no animation and keeps the SVG about a third smaller. The tour plays the same
-# input every run, so a new recording differs only in animation timing.
+# It writes assets/tuidemo.svg, which the READMEs show, and assets/tuidemo.cast, which git ignores. The build runs
+# in `pre`, outside the recording. The TUI animates at 10 frames per second, so max-fps 10 loses no animation and
+# keeps the SVG about a third smaller. The tour plays the same input every run, so a new recording differs only in
+# animation timing.
 #
-# On Windows the recorder's ConPTY adds a second ConPTY in front of the sample's, and some cells land in the wrong
-# place after the Charts border drags (.github/docs/specs/console.md, TUI sample validation lessons).
+# Record on Linux. On Windows the autoplay host starts the session without InheritCursor, so the sample's ConPTY
+# clears the screen before the TUI starts, as it does in a Windows terminal, and the last screen shows only
+# "TUI exited cleanly." scenetake 1.5.0 also drops that clear and draws the line over the command line
+# (.github/docs/specs/console.md, TUI sample validation lessons).
 
 title: "MiniPty TuiDemo"
 width: 80
@@ -17,6 +20,10 @@ height: 24
 
 render:
   window: macos
+
+outputs:
+  - format: svg
+    max-fps: 10
 
 settings:
   prompt: "$ "
