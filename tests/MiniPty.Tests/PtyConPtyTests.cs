@@ -20,7 +20,7 @@ namespace MiniPty.Tests;
 /// One at a time: the census tests tell the implementation by the console host processes this test process has, and
 /// the timing tests compare the two implementations under the same load.
 /// </remarks>
-[NotInParallel("conpty")]
+[NotInParallel]
 public sealed class PtyConPtyTests
 {
     // Set on this test executable to make it the VT probe child of ForwardsTheSequencesTheInBoxHostConsumes.
