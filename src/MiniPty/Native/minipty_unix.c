@@ -58,6 +58,7 @@
 #include <libproc.h>
 #include <spawn.h>
 #include <sys/proc.h>
+#include <sys/stat.h>
 #include <util.h>
 #elif defined(__FreeBSD__)
 #include <sys/param.h>
@@ -788,12 +789,14 @@ static int minipty_openpt_err(void)
     return errno > 0 ? errno : ENXIO;
 }
 
+/* Writes the path of the spawn helper beside this library, made executable if it is not. Returns 0 or an errno. */
 static int minipty_resolve_helper_path(char *out, size_t out_len)
 {
     Dl_info info;
+    struct stat st;
 
     if (dladdr((void *)&minipty_fork_pty_exec, &info) == 0 || info.dli_fname == NULL)
-        return -1;
+        return ENOENT;
 
     {
         char dir_buf[PATH_MAX];
@@ -801,19 +804,30 @@ static int minipty_resolve_helper_path(char *out, size_t out_len)
         int written;
 
         if (strlen(info.dli_fname) >= sizeof(dir_buf))
-            return -1;
+            return ENOENT;
 
         memcpy(dir_buf, info.dli_fname, strlen(info.dli_fname) + 1);
         dir = dirname(dir_buf);
         written = snprintf(out, out_len, "%s/%s", dir, MINIPTY_SPAWN_HELPER_NAME);
         if (written < 0 || (size_t)written >= out_len)
-            return -1;
+            return ENOENT;
     }
 
-    if (access(out, X_OK) != 0)
-        return -1;
+    if (access(out, X_OK) == 0)
+        return 0;
 
-    return 0;
+    /*
+     * A single-file application that bundles its native files extracts them without execute permission. The extracted
+     * files belong to the user running it, so the permission is restored here. Concurrent starts set the same mode.
+     */
+    if (stat(out, &st) != 0)
+        return errno;
+    if (!S_ISREG(st.st_mode))
+        return EACCES;
+    if (chmod(out, (st.st_mode & 07777) | S_IXUSR) != 0)
+        return errno;
+
+    return access(out, X_OK) == 0 ? 0 : errno;
 }
 
 static void minipty_free_spawn_env(char **spawn_envp, char **owned_inherited)
@@ -888,10 +902,9 @@ static int minipty_spawn_darwin_once(
             break;
     }
 
-    if (minipty_resolve_helper_path(helper_path, sizeof(helper_path)) != 0) {
-        err = ENOENT;
+    err = minipty_resolve_helper_path(helper_path, sizeof(helper_path));
+    if (err != 0)
         goto done;
-    }
 
     err = minipty_open_report_pipe(report);
     if (err != 0)

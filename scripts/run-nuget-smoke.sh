@@ -99,4 +99,17 @@ if [[ -n "$rid" ]]; then
     test -f "$out/minipty_spawn_helper"
   fi
   "$exe"
+
+  # The two single-file shapes that bundle minipty_spawn_helper. The .NET host extracts it without execute permission,
+  # which MiniPty must restore. A fresh extraction directory keeps an earlier run's permissions out of the check.
+  if [[ "$rid" == osx-* ]]; then
+    for shape in IncludeNativeLibrariesForSelfExtract IncludeAllContentForSelfExtract; do
+      out="$tmp/single-file-$shape"
+      dotnet publish "$tmp/NuGetSmoke.csproj" -c Release -r "$rid" \
+        --self-contained true -p:PublishSingleFile=true "-p:$shape=true" \
+        -o "$out" --configfile "$tmp/nuget.config"
+      test ! -f "$out/minipty_spawn_helper"
+      DOTNET_BUNDLE_EXTRACT_BASE_DIR="$tmp/extract-$shape" "$out/NuGetSmoke"
+    done
+  fi
 fi

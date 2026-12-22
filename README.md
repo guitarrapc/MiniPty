@@ -56,6 +56,8 @@ Your application needs these files in addition to the MiniPty assembly. The pack
 | macOS (x64, arm64) | `libminipty_unix.dylib` and `minipty_spawn_helper` | `minipty_spawn_helper` only. The shim links into the executable. The launcher must remain beside the executable, where MiniPty searches for it. |
 | FreeBSD (experimental) | `libminipty_unix.so`. The package does not include it. Building MiniPty from source on FreeBSD compiles it with `cc`. | Not supported by the package |
 
+A JIT single-file publish (`PublishSingleFile`) leaves these files beside the executable by default. Setting `IncludeNativeLibrariesForSelfExtract` or `IncludeAllContentForSelfExtract` bundles them instead, and .NET extracts them when the application starts. On macOS, .NET extracts `minipty_spawn_helper` without execute permission, and MiniPty restores it when a session starts.
+
 ## Performance
 
 <!-- benchmark:run:start -->
