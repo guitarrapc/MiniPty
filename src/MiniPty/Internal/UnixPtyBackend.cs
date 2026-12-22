@@ -115,10 +115,12 @@ internal static partial class UnixPtyBackend
         }
     }
 
-    // The stage a child reports when it cannot start (minipty_unix_internal.h, MINIPTY_START_STAGE_*).
+    // The stage at which a start failed: chdir and exec are reported by the child, the helper by the parent
+    // (minipty_unix_internal.h, MINIPTY_START_STAGE_*).
     private const int StartStageNone = 0;
     private const int StartStageChdir = 1;
     private const int StartStageExec = 2;
+    internal const int StartStageHelper = 3;
 
     // The bits of minipty_get_input_mode's result (minipty_unix_internal.h, MINIPTY_INPUT_MODE_*).
     private const int InputModeEcho = 0x1;
@@ -127,10 +129,11 @@ internal static partial class UnixPtyBackend
     /// <summary>
     /// The exception for a failed start: a <see cref="System.ComponentModel.Win32Exception"/> whose
     /// <see cref="System.ComponentModel.Win32Exception.NativeErrorCode"/> is the <c>errno</c> a child reported when it
-    /// could not enter its working directory or exec its program, and an <see cref="IOException"/> otherwise. The
+    /// could not enter its working directory or exec its program, and an <see cref="IOException"/> otherwise. An
+    /// unusable macOS spawn helper is named, so its <c>errno</c> is not mistaken for the program's own. The
     /// reasons are in Start failure report, <c>.github/docs/references/pty_crossplatform.md</c>.
     /// </summary>
-    private static Exception CreateStartException(PtyStartInfo startInfo, int startStage, int error) => startStage switch
+    internal static Exception CreateStartException(PtyStartInfo startInfo, int startStage, int error) => startStage switch
     {
         StartStageChdir => new System.ComponentModel.Win32Exception(
             error,
@@ -138,6 +141,8 @@ internal static partial class UnixPtyBackend
         StartStageExec => new System.ComponentModel.Win32Exception(
             error,
             $"Cannot start '{startInfo.FileName}': {Marshal.GetPInvokeErrorMessage(error)}"),
+        StartStageHelper => new IOException(
+            $"PTY spawn failed: MiniPty's 'minipty_spawn_helper' is missing or cannot be made executable: {Marshal.GetPInvokeErrorMessage(error)} (errno {error})"),
         _ => new IOException($"PTY spawn failed (errno {error})"),
     };
 

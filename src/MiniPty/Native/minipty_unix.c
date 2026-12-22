@@ -818,13 +818,14 @@ static int minipty_resolve_helper_path(char *out, size_t out_len)
 
     /*
      * A single-file application that bundles its native files extracts them without execute permission. The extracted
-     * files belong to the user running it, so the permission is restored here. Concurrent starts set the same mode.
+     * files belong to the user running it, so the permission is restored here, for everyone who may read the file:
+     * another user who shares the extraction cannot change the mode. Concurrent starts set the same mode.
      */
     if (stat(out, &st) != 0)
         return errno;
     if (!S_ISREG(st.st_mode))
         return EACCES;
-    if (chmod(out, (st.st_mode & 07777) | S_IXUSR) != 0)
+    if (chmod(out, (st.st_mode & 07777) | S_IXUSR | ((st.st_mode & 0444) >> 2)) != 0)
         return errno;
 
     return access(out, X_OK) == 0 ? 0 : errno;
@@ -903,8 +904,10 @@ static int minipty_spawn_darwin_once(
     }
 
     err = minipty_resolve_helper_path(helper_path, sizeof(helper_path));
-    if (err != 0)
+    if (err != 0) {
+        *start_stage_out = MINIPTY_START_STAGE_HELPER;
         goto done;
+    }
 
     err = minipty_open_report_pipe(report);
     if (err != 0)
@@ -1128,7 +1131,7 @@ static int spawn_pty_child_darwin(
         err = minipty_spawn_darwin_once(master, winp, cwd, argv, envp, pid_out, slave_out, start_stage_out);
         if (err == 0)
             return 0;
-        /* A child that could not chdir or exec is the caller's error, not a transient failure to spawn. */
+        /* A child that could not chdir or exec, or an unusable helper, is not a transient failure to spawn. */
         if (*start_stage_out != MINIPTY_START_STAGE_NONE || !minipty_spawn_err_is_transient(err))
             return err;
         if (*master >= 0) {

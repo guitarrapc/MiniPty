@@ -101,7 +101,8 @@ if [[ -n "$rid" ]]; then
   "$exe"
 
   # The two single-file shapes that bundle minipty_spawn_helper. The .NET host extracts it without execute permission,
-  # which MiniPty must restore. A fresh extraction directory keeps an earlier run's permissions out of the check.
+  # which MiniPty must restore. The first run only extracts, into a fresh directory, to check that premise: if .NET
+  # starts to keep the permission, the second run no longer tests the repair.
   if [[ "$rid" == osx-* ]]; then
     for shape in IncludeNativeLibrariesForSelfExtract IncludeAllContentForSelfExtract; do
       out="$tmp/single-file-$shape"
@@ -109,7 +110,19 @@ if [[ -n "$rid" ]]; then
         --self-contained true -p:PublishSingleFile=true "-p:$shape=true" \
         -o "$out" --configfile "$tmp/nuget.config"
       test ! -f "$out/minipty_spawn_helper"
-      DOTNET_BUNDLE_EXTRACT_BASE_DIR="$tmp/extract-$shape" "$out/NuGetSmoke"
+      extract="$tmp/extract-$shape"
+      DOTNET_BUNDLE_EXTRACT_BASE_DIR="$extract" "$out/NuGetSmoke" --extract-only
+      helper="$(find "$extract" -name minipty_spawn_helper)"
+      if [[ ! -f "$helper" ]]; then
+        echo "$shape did not extract one minipty_spawn_helper: '$helper'" >&2
+        exit 1
+      fi
+      if [[ -x "$helper" ]]; then
+        echo "$shape extracted minipty_spawn_helper with execute permission, so this check no longer covers the repair" >&2
+        exit 1
+      fi
+      DOTNET_BUNDLE_EXTRACT_BASE_DIR="$extract" "$out/NuGetSmoke"
+      test -x "$helper"
     done
   fi
 fi

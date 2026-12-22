@@ -89,7 +89,7 @@ public static class Pty
     /// </exception>
     /// <exception cref="IOException">
     /// Unix: the pseudo-terminal could not be opened or set up, or the child could not be started for a reason other
-    /// than those above.
+    /// than those above. On macOS, also when <c>minipty_spawn_helper</c> is missing or cannot be made executable.
     /// </exception>
     public static PtySession Start(PtyStartInfo startInfo)
     {

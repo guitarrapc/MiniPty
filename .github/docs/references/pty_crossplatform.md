@@ -310,7 +310,7 @@ minipty_spawn_helper:
 | Item | Detail |
 |---|---|
 | Helper binary | `minipty_spawn_helper` next to `libminipty_unix.dylib` (`runtimes/osx-*/native/`) |
-| Helper without execute permission | The shim adds the owner's execute permission before the spawn. The .NET single-file host extracts bundled files as `0644`, and both `IncludeNativeLibrariesForSelfExtract` and `IncludeAllContentForSelfExtract` bundle the helper. If the mode cannot be changed (the file belongs to another user), the start fails with that `errno`. Before this, it was reported as a missing helper (`ENOENT`) |
+| Helper without execute permission | The shim adds execute permission before the spawn, for the owner and for everyone who may read the file (`0644` becomes `0755`), because another user who shares the file cannot change its mode. The .NET single-file host extracts bundled files as `0644`, and both `IncludeNativeLibrariesForSelfExtract` and `IncludeAllContentForSelfExtract` bundle the helper. If the mode cannot be changed (the file belongs to another user), the start fails with that `errno`, as an `IOException` that names the helper. Before this, it was reported as a missing helper (`ENOENT`) |
 | argv to helper | `[helper_path, file, arg1, …]` — not node-pty's `[helper, cwd, file, …]` |
 | cwd | Internal env key `MINIPTY_CWD`; never passed to the target child; stripped from parent env and ignored in `PtyStartInfo.Environment` overlay |
 | envp | Explicit block from managed overlay via `posix_spawn` env argument |
