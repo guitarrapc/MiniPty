@@ -331,7 +331,8 @@ public sealed class PtyConPtyTests
             await using var session = Pty.Start(WindowsCommand($"echo LAST_OUTPUT_{i}") with { ConPty = library });
             var text = await ReadAllTextAsync(session).WaitAsync(Timeout);
             await Assert.That(text).Contains($"LAST_OUTPUT_{i}")
-                .Because($"session {i} ended its output without the child's last line: {Escape(text)}");
+                .Because($"session {i} ended its output without the child's last line: {Escape(text)} " +
+                    $"(close requested: {session.OutputPump.IsCloseRequested}, end forced: {session.OutputPump.IsEndOfOutputForced})");
         }
     }
 

@@ -307,13 +307,14 @@ public sealed class PtyOutputPumpTests
     }
 
     /// <summary>
-    /// A close that waits for its host and never returns does not keep output open: output ends, and never before
-    /// <see cref="PtyOutputPump.CloseReturnWaitMs"/>.
+    /// A host that never exits does not keep output open, and output it may still hold is not reported as complete: the
+    /// reader fails with <see cref="TimeoutException"/>, and never before the host's timeout.
     /// </summary>
     [Test]
-    public async Task OutputEndsWhenACloseThatWaitsForItsHostNeverReturns()
+    public async Task OutputFailsWhenTheHostNeverExits()
     {
-        var backend = new SlowClosingHostBackend(closeReturnsAfterMs: System.Threading.Timeout.Infinite);
+        const int HostTimeoutMs = 1000;
+        var backend = new SlowClosingHostBackend(closeReturnsAfterMs: System.Threading.Timeout.Infinite, hostExitTimeoutMs: HostTimeoutMs);
         await using var session = new PtySession(backend);
         await using var enumerator = session.ReadOutputAsync().GetAsyncEnumerator();
         var next = enumerator.MoveNextAsync().AsTask();
@@ -322,9 +323,69 @@ public sealed class PtyOutputPumpTests
         var stopwatch = Stopwatch.StartNew();
         backend.Exit(0);
 
+        // Not WaitAsync: it throws the same exception when output never ends at all.
+        await Task.WhenAny(next, Task.Delay(Timeout));
+        await Assert.That(next.IsCompleted).IsTrue();
+        await Assert.ThrowsAsync<TimeoutException>(async () => await next);
+        // Never earlier: the quiet before the close and the wait for the host both come first.
+        await Assert.That(stopwatch.ElapsedMilliseconds).IsGreaterThanOrEqualTo(HostTimeoutMs);
+    }
+
+    /// <summary>A one-shot completion whose host never exits fails too, also with a close timeout that never fires.</summary>
+    [Test]
+    public async Task CompleteAsyncFailsWhenTheHostNeverExits()
+    {
+        var backend = new SlowClosingHostBackend(closeReturnsAfterMs: System.Threading.Timeout.Infinite, hostExitTimeoutMs: 500);
+        await using var session = new PtySession(backend);
+        await backend.Reading.WaitAsync(Timeout);
+        var completion = session.CompleteAsync(new PtyCompleteOptions { OutputReaderCloseTimeout = BeyondTheTestTimeout });
+
+        backend.Exit(0);
+
+        await Task.WhenAny(completion, Task.Delay(Timeout));
+        await Assert.That(completion.IsCompleted).IsTrue();
+        await Assert.ThrowsAsync<TimeoutException>(async () => await completion);
+        await Assert.That(session.OutputPump.IsEndOfOutputForced).IsTrue();
+    }
+
+    /// <summary>
+    /// A host that still runs but has nothing to do does not hold output open, as when it waits for a descendant that
+    /// ignores the close. Where the close itself makes the host send a frame, as here, it gets
+    /// <see cref="PtyOutputPump.CloseReturnWaitMs"/> for that first.
+    /// </summary>
+    [Test]
+    public async Task OutputEndsWhenTheHostIsAtRest()
+    {
+        var backend = new SlowClosingHostBackend(closeReturnsAfterMs: System.Threading.Timeout.Infinite, hostExitTimeoutMs: (int)BeyondTheTestTimeout.TotalMilliseconds, hostAtRest: true);
+        await using var session = new PtySession(backend);
+        await using var enumerator = session.ReadOutputAsync().GetAsyncEnumerator();
+        var next = enumerator.MoveNextAsync().AsTask();
+        await backend.Reading.WaitAsync(Timeout);
+
+        backend.Exit(0);
+
         await Assert.That(await next.WaitAsync(Timeout)).IsFalse();
-        // Never earlier: the quiet before the close and the wait for its return both come first.
-        await Assert.That(stopwatch.ElapsedMilliseconds).IsGreaterThanOrEqualTo(PtyOutputPump.CloseReturnWaitMs);
+        // The tick count that times the drain is up to 16 ms coarse.
+        await Assert.That(Stopwatch.GetElapsedTime(backend.CloseStartedAt).TotalMilliseconds).IsGreaterThanOrEqualTo(PtyOutputPump.CloseReturnWaitMs - 20);
+    }
+
+    /// <summary>
+    /// A host held back far longer than the quiet interval, as on a loaded machine, still delivers its frame: only its exit
+    /// allows the forced end. It exits after <see cref="PtyOutputPump.CloseReturnWaitMs"/>, so no fixed wait passes here.
+    /// </summary>
+    [Test]
+    public async Task AFrameTheHostWritesLongAfterTheCloseIsDelivered()
+    {
+        var backend = new SlowClosingHostBackend(closeReturnsAfterMs: PtyOutputPump.CloseReturnWaitMs + 1000);
+        await using var session = new PtySession(backend);
+        await backend.Reading.WaitAsync(Timeout);
+        var completion = session.CompleteAsync(new PtyCompleteOptions { DecodeOutput = false, OutputReaderCloseTimeout = BeyondTheTestTimeout });
+
+        backend.Exit(0);
+
+        var result = await completion.WaitAsync(Timeout);
+        var hasFrame = result.Contains(SlowClosingHostBackend.Frame);
+        await Assert.That(hasFrame).IsTrue();
     }
 
     /// <summary>
@@ -1005,8 +1066,13 @@ public sealed class PtyOutputPumpTests
     /// <see cref="System.Threading.Timeout.Infinite"/>). It then sends the frame the host wrote during the close, and ends
     /// <c>endsAfterFrameMs</c> later, or with <c>holdOpenAfterFrame</c> stays open, as when another process holds the pipe.
     /// </summary>
-    private sealed class SlowClosingHostBackend(int closeReturnsAfterMs, bool holdOpenAfterFrame = false, int endsAfterFrameMs = 0) : FakeBackend
+    private sealed class SlowClosingHostBackend(int closeReturnsAfterMs, bool holdOpenAfterFrame = false, int endsAfterFrameMs = 0, int hostExitTimeoutMs = PtyOutputPump.DefaultHostExitTimeoutMs, bool hostAtRest = false)
+        : FakeBackend, IPtyBackend
     {
+        int IPtyBackend.HostExitTimeoutMs => hostExitTimeoutMs;
+
+        long IPtyBackend.HostRestStamp => hostAtRest ? 1 : -1;
+
         private readonly TaskCompletionSource _reading = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private PtyOutputPump? _pump;
         private ScriptedOutputDriver? _driver;
@@ -1026,7 +1092,7 @@ public sealed class PtyOutputPumpTests
 
         public override bool CloseSendsHeldOutput => true;
 
-        public override bool CloseWaitsForHost => true;
+        public override bool ReportsHostExit => true;
 
         public override void StartOutput(PtyOutputPump pump)
         {
@@ -1048,7 +1114,7 @@ public sealed class PtyOutputPumpTests
             {
                 Thread.Sleep(closeReturnsAfterMs);
                 _returned = true;
-                pump.OnTransportCloseReturned();
+                pump.OnTransportHostExited();
                 Volatile.Read(ref _driver)?.Wake(pump);
             })
             {
@@ -1109,7 +1175,7 @@ public sealed class PtyOutputPumpTests
 
         public override bool CloseSendsHeldOutput => true;
 
-        public override bool CloseWaitsForHost => true;
+        public override bool ReportsHostExit => true;
 
         public override void StartOutput(PtyOutputPump pump)
         {
@@ -1125,7 +1191,7 @@ public sealed class PtyOutputPumpTests
             new Thread(() =>
             {
                 Thread.Sleep(closeReturnsAfterMs);
-                pump.OnTransportCloseReturned();
+                pump.OnTransportHostExited();
             })
             {
                 IsBackground = true,
@@ -1396,7 +1462,7 @@ public sealed class PtyOutputPumpTests
         public virtual int OutputChunkLimit => PtyOutputPump.PublishSize;
         public virtual int PostExitQuietMs => PtyOutputPump.DefaultPostExitQuietMs;
         public virtual bool CloseSendsHeldOutput => false;
-        public virtual bool CloseWaitsForHost => false;
+        public virtual bool ReportsHostExit => false;
 
         /// <summary>Reports child exit the way the exit watcher does: records it, then notifies the session's listener.</summary>
         public void Exit(int exitCode)

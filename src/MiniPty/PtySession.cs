@@ -198,6 +198,11 @@ public sealed class PtySession : IAsyncDisposable, IDisposable, IPtyExitListener
     /// <exception cref="InvalidOperationException">Another output reader is already active.</exception>
     /// <exception cref="ObjectDisposedException">The session was disposed while reading.</exception>
     /// <exception cref="IOException">The PTY output transport failed unexpectedly.</exception>
+    /// <exception cref="TimeoutException">
+    /// Windows: the console host neither exited nor finished its work after the child exited, so output may be incomplete.
+    /// It hangs, is held back, or is kept busy by a descendant that ignores the console's close. Thrown about 5 seconds
+    /// after the exit, once the output that did arrive has been read.
+    /// </exception>
     /// <exception cref="OperationCanceledException">The reader was canceled.</exception>
     public IAsyncEnumerable<PtyOutputChunk> ReadOutputAsync(CancellationToken cancellationToken = default)
     {
@@ -543,7 +548,8 @@ public sealed class PtySession : IAsyncDisposable, IDisposable, IPtyExitListener
     /// </remarks>
     /// <exception cref="OperationCanceledException">The operation was canceled.</exception>
     /// <exception cref="TimeoutException">
-    /// <see cref="PtyCompleteOptions.ExitTimeout"/> or output drain timeout was exceeded.
+    /// <see cref="PtyCompleteOptions.ExitTimeout"/> or output drain timeout was exceeded. On Windows also when the console
+    /// host neither exited nor finished its work after the child exited.
     /// </exception>
     /// <exception cref="IOException">
     /// The output exceeded <see cref="PtyCompleteOptions.MaxOutputBytes"/>, or the output transport failed. The child

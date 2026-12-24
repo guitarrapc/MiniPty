@@ -946,7 +946,7 @@ internal static partial class UnixPtyBackend
         public bool CloseSendsHeldOutput => false;
 
         /// <summary>Closing the master never waits for another process.</summary>
-        public bool CloseWaitsForHost => false;
+        public bool ReportsHostExit => false;
 
         /// <summary>
         /// Reads output on the watcher's loop (epoll on Linux, kqueue on macOS and FreeBSD), which holds no thread of the

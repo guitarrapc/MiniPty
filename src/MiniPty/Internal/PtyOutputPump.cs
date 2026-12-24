@@ -48,8 +48,8 @@ internal interface IPtyOutputWaiter
 /// <see cref="PtyOutputDrainScheduler"/> closes the transport once reads have been quiet for
 /// <see cref="DefaultPostExitQuietMs"/> (one-shot completion also bounds this by its grace and close timeouts). When
 /// even the close does not end the transport, because another process holds ConPTY's output pipe open, the
-/// pump ends output itself once reads have been quiet for the same interval after the close is done
-/// (<see cref="TryGetCloseDoneTick"/>).
+/// pump ends output itself once reads have been quiet for the same interval after the close and the console host has
+/// exited (<see cref="OnTransportHostExited"/>) or is at rest (<see cref="IsHostAtRest"/>).
 /// </para>
 /// <para>
 /// <b>Lifetime.</b> The ring is taken from the pool when the driver first reads into it (<see cref="HoldRing"/>), and
@@ -79,10 +79,20 @@ internal sealed class PtyOutputPump : IValueTaskSource
     internal const int DefaultPostExitQuietMs = 100;
 
     /// <summary>
-    /// How long after the request a close that waits for its host (<see cref="IPtyBackend.CloseWaitsForHost"/>) is waited
-    /// for before it counts as done anyway, so a host that never exits does not keep output open.
+    /// How long after the close request a completion's close timeout starts to count while the host still runs
+    /// (<see cref="IPtyBackend.ReportsHostExit"/>), so a host that never exits does not disable that timeout.
     /// </summary>
     internal const int CloseReturnWaitMs = 1000;
+
+    /// <summary>
+    /// How long reads may stay quiet after the close while the host still runs, before output fails
+    /// (<see cref="IPtyBackend.HostExitTimeoutMs"/>). It only finds a host that hangs, and never decides that output is
+    /// complete. A shorter one tells the caller of a hang sooner, and fails more hosts that a loaded machine only delays.
+    /// </summary>
+    internal const int DefaultHostExitTimeoutMs = 5_000;
+
+    /// <summary>How long the host must have done nothing before it counts as at rest (<see cref="IsHostAtRest"/>).</summary>
+    internal const int HostRestMs = 50;
 
     private const int FlagProducerFinished = 1;
     private const int FlagSessionDisposed = 2;
@@ -90,8 +100,10 @@ internal sealed class PtyOutputPump : IValueTaskSource
     private const int FlagExitObserved = 8;
     /// <summary>The drain has given up on the OS ending the transport; the driver drains without blocking and stops.</summary>
     private const int FlagEndOfOutputForced = 16;
-    /// <summary>A close that waits for its host has returned (<see cref="OnTransportCloseReturned"/>).</summary>
-    private const int FlagCloseReturned = 32;
+    /// <summary>The transport's host has exited (<see cref="OnTransportHostExited"/>).</summary>
+    private const int FlagHostExited = 32;
+    /// <summary>The forced end gave up on a host that still runs, so output may be incomplete and ends with an error.</summary>
+    private const int FlagHostExitTimedOut = 64;
 
     // Who has the ring (_ringState), guarded by lock (this): nobody, the driver, or unread output it left behind.
     private const int RingNone = 0;
@@ -99,6 +111,9 @@ internal sealed class PtyOutputPump : IValueTaskSource
     private const int RingKept = 2;
 
     private readonly IPtyBackend _backend;
+    // The last sample of the host and when it was first seen. Only drain ticks touch them, one at a time.
+    private long _hostRestStamp = -1;
+    private long _hostRestTick;
     // A second concurrent stop waiter falls back to a task; the first uses the allocation-free slot below.
     private TaskCompletionSource? _stoppedFallback;
     // The last ring taken. Not cleared when it goes back to the pool: the consumer reads it only while output is unread,
@@ -447,6 +462,10 @@ internal sealed class PtyOutputPump : IValueTaskSource
     /// </summary>
     internal void Finish(Exception? error)
     {
+        // Whatever the driver could still read has been delivered; the error says that more may be missing.
+        if (error is null && (Volatile.Read(ref _flags) & FlagHostExitTimedOut) != 0)
+            error = new TimeoutException("The console host neither exited nor finished its work in time after the child exited, so PTY output may be incomplete.");
+
         if (error is not null && !IsSessionDisposed)
             _error = error;
 
@@ -789,63 +808,93 @@ internal sealed class PtyOutputPump : IValueTaskSource
         // is done, the pump ends output itself: the driver's pending read is canceled and the driver drains what is left
         // without waiting. Repeated every tick until the driver has finished, because a cancel that lands between two
         // reads cancels nothing.
-        if (!TryGetCloseDoneTick(now, out var closeDoneTick))
-            return false;
-
-        if (IsQuietSince(now, closeDoneTick))
+        //
+        // Quiet alone does not tell a held pipe from a host that has not run yet: on a loaded machine a host held back for
+        // 300 ms lost the child's last output. So where the backend reports the host's exit, the forced end needs that exit,
+        // as everything the host wrote is in the pipe then, or a host at rest. The second is for descendants the child left
+        // behind: the host ends them one at a time, and waits 5 s for each that does not handle the close. A host that is
+        // neither for far longer hangs, is held back, or is kept busy by such a descendant. Output then fails instead of
+        // ending as if it were complete.
+        var hostRuns = _backend.ReportsHostExit && (Volatile.Read(ref _flags) & FlagHostExited) == 0;
+        var closeTick = Volatile.Read(ref _closeRequestedTick);
+        var forced = (flags & FlagEndOfOutputForced) != 0;
+        var ends = forced || (IsQuietSince(now, closeTick) && (!hostRuns || IsHostAtRest(now, closeTick)));
+        if (ends || (hostRuns && IsQuietSince(now, closeTick, _backend.HostExitTimeoutMs)))
         {
+            if (!ends)
+                SetFlag(FlagHostExitTimedOut);
+
             SetFlag(FlagEndOfOutputForced);
             Volatile.Read(ref _driver)?.CancelRead(this);
         }
 
         // Only a completion sink has a deadline of its own to watch; every pump ticks until its driver finishes.
-        return sink is not null && sink.CheckCloseTimeout(now, closeDoneTick, this);
+        if (sink is null)
+            return false;
+
+        if (hostRuns)
+        {
+            closeTick += CloseReturnWaitMs;
+            if (now < closeTick)
+                return false;
+        }
+
+        return sink.CheckCloseTimeout(now, closeTick, this);
     }
 
     /// <summary>
-    /// When the close counts as done, which both the forced end's quiet and a completion's close timeout count from. A
-    /// close that waits for its host (<see cref="IPtyBackend.CloseWaitsForHost"/>) is done when it returns, since the host
-    /// writes its frame during the close, or <see cref="CloseReturnWaitMs"/> after the request if it has not returned by
-    /// then. Until then this returns <see langword="false"/>. A close timeout counted from the request would otherwise
-    /// fail a completion that the forced end, still waiting, would have ended.
+    /// Whether the host, which still runs, has done nothing for <see cref="HostRestMs"/> because it had nothing to do
+    /// (<see cref="IPtyBackend.HostRestStamp"/>). It is then taken to have written all it has.
     /// </summary>
-    private bool TryGetCloseDoneTick(long now, out long tick)
+    /// <remarks>
+    /// An inference: Windows does not promise that a console host whose threads all wait holds no output. It rests on two
+    /// facts. The child's writes reach the host before the child can exit, and a host that has not got to them is ready to
+    /// run or suspended, not waiting for work. The interval covers the few milliseconds for which the host's renderer
+    /// waits to join updates. The measurements are in End of output, <c>.github/docs/references/pty_crossplatform.md</c>.
+    /// </remarks>
+    private bool IsHostAtRest(long now, long closeTick)
     {
-        // Read the flag before the tick, because OnTransportCloseReturned writes the tick first.
-        var returned = (Volatile.Read(ref _flags) & FlagCloseReturned) != 0;
-        tick = Volatile.Read(ref _closeRequestedTick);
-        if (returned || !_backend.CloseWaitsForHost)
-            return true;
+        // The close itself makes this host send a frame, so it gets the time the close was always given there.
+        if (_backend.CloseSendsHeldOutput && now - closeTick < CloseReturnWaitMs)
+            return false;
 
-        tick += CloseReturnWaitMs;
-        return now >= tick;
+        var stamp = _backend.HostRestStamp;
+        if (stamp >= 0 && stamp == _hostRestStamp)
+            return now - _hostRestTick >= HostRestMs;
+
+        _hostRestStamp = stamp;
+        // Read after the sample, so that the interval is never counted longer than it was.
+        _hostRestTick = Environment.TickCount64;
+        return false;
     }
 
     /// <summary>
-    /// A close that waits for its host has returned (<see cref="IPtyBackend.CloseWaitsForHost"/>): the host has exited, so
-    /// what it wrote is in the transport. The close counts as done from here, or from the end of the wait if that has passed
-    /// (<see cref="TryGetCloseDoneTick"/>). It may be called from any thread.
+    /// The transport's host has exited (<see cref="IPtyBackend.ReportsHostExit"/>), so what it wrote is in the transport.
+    /// The close timeout counts from here, or from the end of <see cref="CloseReturnWaitMs"/> if that has passed. The backend
+    /// calls it once at most, after the close was requested, from any thread.
     /// </summary>
-    internal void OnTransportCloseReturned()
+    internal void OnTransportHostExited()
     {
-        // A return after the wait does not move the point the close already counted as done. Written before the flag, so
+        // An exit after the wait does not move the point the close timeout already counts from. Written before the flag, so
         // a tick that sees the flag also sees it.
         var waitEnd = Volatile.Read(ref _closeRequestedTick) + CloseReturnWaitMs;
         Volatile.Write(ref _closeRequestedTick, Math.Min(Environment.TickCount64, waitEnd));
-        SetFlag(FlagCloseReturned);
+        SetFlag(FlagHostExited);
     }
 
     /// <summary>
-    /// Whether the driver has read nothing for the backend's <see cref="IPtyBackend.PostExitQuietMs"/>, counted from
-    /// the later of its last read and <paramref name="since"/>.
+    /// Whether the driver has read nothing for the backend's <see cref="IPtyBackend.PostExitQuietMs"/>, or for
+    /// a longer time, counted from the later of its last read and <paramref name="since"/>.
     /// </summary>
-    private bool IsQuietSince(long now, long since)
+    private bool IsQuietSince(long now, long since) => IsQuietSince(now, since, _backend.PostExitQuietMs);
+
+    private bool IsQuietSince(long now, long since, int quietMs)
     {
         // A pump parked on a full ring is not reading, so silence says nothing about the transport.
         if (Volatile.Read(ref _producerWaiting) != 0)
             return false;
 
-        return now - Math.Max(Volatile.Read(ref _lastReadTick), since) >= _backend.PostExitQuietMs;
+        return now - Math.Max(Volatile.Read(ref _lastReadTick), since) >= quietMs;
     }
 
     /// <summary>
