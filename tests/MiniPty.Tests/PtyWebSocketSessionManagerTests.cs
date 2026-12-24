@@ -532,6 +532,11 @@ public sealed class PtyWebSocketSessionManagerTests
             _pendingBytes = 0;
             if (AckDelayMilliseconds > 0)
                 await Task.Delay(AckDelayMilliseconds, cancellationToken);
+
+            // Output already on its way when the client closed its side still arrives, but can no longer be acknowledged.
+            if (socket.State == WebSocketState.CloseSent)
+                return false;
+
             await socket.SendAsync(
                 Encoding.UTF8.GetBytes($"{{\"type\":\"ack\",\"offset\":{AcknowledgedOffset}}}"),
                 WebSocketMessageType.Text,

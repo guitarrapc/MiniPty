@@ -2,12 +2,16 @@
 // scripts/run-nuget-smoke.sh compiles it in a temporary project that references the packages in a local feed, then
 // runs it under `dotnet run` and, given a RID, after a publish. On Windows it runs the child on the in-box ConPTY and
 // then on the out-of-band one, after checking that the package's build targets staged OpenConsole.exe beside conpty.dll.
+// With --extract-only it exits before it starts a session, so the script can inspect what a single-file app extracted.
 
 using System.Runtime.InteropServices;
 using MiniPty;
 using MiniPty.Capture;
 
 const string marker = "minipty-nuget-smoke";
+
+if (args is ["--extract-only"])
+    return 0;
 
 if (!Pty.IsSupported)
 {

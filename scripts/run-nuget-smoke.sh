@@ -99,4 +99,35 @@ if [[ -n "$rid" ]]; then
     test -f "$out/minipty_spawn_helper"
   fi
   "$exe"
+
+  # The two single-file shapes that bundle minipty_spawn_helper. The .NET host extracts it without execute permission,
+  # which MiniPty must restore. The first run only extracts, into a fresh directory, to check that premise: if .NET
+  # starts to keep the permission, the second run no longer tests the repair. The static archive is for the NativeAOT
+  # link only, so it must not reach the bundle, nor cause the warning that the bundler left it out (NETSDK1236).
+  if [[ "$rid" == osx-* ]]; then
+    for shape in IncludeNativeLibrariesForSelfExtract IncludeAllContentForSelfExtract; do
+      out="$tmp/single-file-$shape"
+      dotnet publish "$tmp/NuGetSmoke.csproj" -c Release -r "$rid" \
+        --self-contained true -p:PublishSingleFile=true "-p:$shape=true" -warnaserror:NETSDK1236 \
+        -o "$out" --configfile "$tmp/nuget.config"
+      test ! -f "$out/minipty_spawn_helper"
+      extract="$tmp/extract-$shape"
+      DOTNET_BUNDLE_EXTRACT_BASE_DIR="$extract" "$out/NuGetSmoke" --extract-only
+      helper="$(find "$extract" -name minipty_spawn_helper)"
+      if [[ ! -f "$helper" ]]; then
+        echo "$shape did not extract one minipty_spawn_helper: '$helper'" >&2
+        exit 1
+      fi
+      if [[ -n "$(find "$out" "$extract" -name libminipty_unix.a)" ]]; then
+        echo "$shape published libminipty_unix.a, which only the NativeAOT link needs" >&2
+        exit 1
+      fi
+      if [[ -x "$helper" ]]; then
+        echo "$shape extracted minipty_spawn_helper with execute permission, so this check no longer covers the repair" >&2
+        exit 1
+      fi
+      DOTNET_BUNDLE_EXTRACT_BASE_DIR="$extract" "$out/NuGetSmoke"
+      test -x "$helper"
+    done
+  fi
 fi

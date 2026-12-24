@@ -16,6 +16,8 @@
 #define MINIPTY_START_STAGE_NONE 0
 #define MINIPTY_START_STAGE_CHDIR 1
 #define MINIPTY_START_STAGE_EXEC 2
+/* macOS: the parent could not find the spawn helper or make it executable. Never reported by a child. */
+#define MINIPTY_START_STAGE_HELPER 3
 /* The descriptor the macOS spawn helper receives the report pipe on. */
 #define MINIPTY_START_REPORT_FD 3
 

@@ -56,6 +56,22 @@ Your application needs these files in addition to the MiniPty assembly. The pack
 | macOS (x64, arm64) | `libminipty_unix.dylib` and `minipty_spawn_helper` | `minipty_spawn_helper` only. The shim links into the executable. The launcher must remain beside the executable, where MiniPty searches for it. |
 | FreeBSD (experimental) | `libminipty_unix.so`. The package does not include it. Building MiniPty from source on FreeBSD compiles it with `cc`. | Not supported by the package |
 
+A JIT single-file publish (`PublishSingleFile`) leaves these files beside the executable by default. Setting `IncludeNativeLibrariesForSelfExtract` or `IncludeAllContentForSelfExtract` bundles them instead, and .NET extracts them when the application starts. On macOS, .NET extracts `minipty_spawn_helper` without execute permission, and MiniPty adds it when a session starts.
+
+MiniPty cannot add it when the extracted file belongs to another user or is on a read-only volume. `Pty.Start` then throws an `IOException` that names `minipty_spawn_helper`. In that case, keep the native files out of the bundle and ship them beside the executable:
+
+```xml
+<Target Name="KeepMiniPtyNativeFilesOutsideBundle" AfterTargets="ComputeResolvedFilesToPublishList">
+  <ItemGroup>
+    <ResolvedFileToPublish Condition="'%(Filename)' == 'minipty_spawn_helper' or '%(Filename)' == 'libminipty_unix'">
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </ResolvedFileToPublish>
+  </ItemGroup>
+</Target>
+```
+
+Exclude both files, because MiniPty looks for the helper beside its library.
+
 ## Performance
 
 <!-- benchmark:run:start -->

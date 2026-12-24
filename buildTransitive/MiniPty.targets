@@ -40,6 +40,19 @@
     <Error Text="MiniPty: missing runtimes/$(RuntimeIdentifier)/native/minipty_spawn_helper (required on macOS). When building from source, run: bash scripts/build-native.sh $(RuntimeIdentifier)" />
   </Target>
 
+  <!--
+    The static archive is an input of the NativeAOT link only, yet NuGet lists it among the package's native assets, so
+    every publish would ship it. A single-file publish that bundles native files also warns that the bundler left it
+    out (NETSDK1236). The link takes it from the NativeLibrary item above, not from the publish list.
+  -->
+  <Target Name="_MiniPtyExcludeStaticArchiveFromPublish"
+          AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(Filename)%(Extension)' == 'libminipty_unix.a'" />
+    </ItemGroup>
+  </Target>
+
   <!-- Drop shared shim and the link-time archive from publish output. -->
   <Target Name="_MiniPtyExcludeUnixSharedNativeFromPublish"
           AfterTargets="ComputeResolvedFilesToPublishList"
