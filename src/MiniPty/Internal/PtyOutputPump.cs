@@ -464,7 +464,7 @@ internal sealed class PtyOutputPump : IValueTaskSource
     {
         // Whatever the driver could still read has been delivered; the error says that more may be missing.
         if (error is null && (Volatile.Read(ref _flags) & FlagHostExitTimedOut) != 0)
-            error = new TimeoutException("The console host stopped responding after the child exited, so PTY output may be incomplete.");
+            error = new TimeoutException("The console host neither exited nor finished its work in time after the child exited, so PTY output may be incomplete.");
 
         if (error is not null && !IsSessionDisposed)
             _error = error;
@@ -813,7 +813,8 @@ internal sealed class PtyOutputPump : IValueTaskSource
         // 300 ms lost the child's last output. So where the backend reports the host's exit, the forced end needs that exit,
         // as everything the host wrote is in the pipe then, or a host at rest. The second is for descendants the child left
         // behind: the host ends them one at a time, and waits 5 s for each that does not handle the close. A host that is
-        // neither for far longer is taken to hang, and output then fails instead of ending as if it were complete.
+        // neither for far longer hangs, is held back, or is kept busy by such a descendant. Output then fails instead of
+        // ending as if it were complete.
         var hostRuns = _backend.ReportsHostExit && (Volatile.Read(ref _flags) & FlagHostExited) == 0;
         var closeTick = Volatile.Read(ref _closeRequestedTick);
         var forced = (flags & FlagEndOfOutputForced) != 0;

@@ -167,7 +167,7 @@ How disposal ends a running child ([Disposal](../references/pty_crossplatform.md
 
 - Where the transport stays open after the child exits, the post-exit drain closes it once output has been quiet for 100 ms.
 - Where the close does not end output either, output ends after another 100 ms of quiet, on Windows only once the console host has exited or has had nothing to do for 50 ms. This happens on Windows when another process holds ConPTY's output pipe open.
-- **Windows: a console host that is busy, held back, or suspended keeps output open.** It may still have the child's last output to write, however long it has been quiet. If that lasts for 5 s of quiet after the close, output fails with `TimeoutException` instead of ending as if it were complete.
+- **Windows: a console host that is busy, held back, or suspended keeps output open.** It may still have the child's last output to write, however long it has been quiet. A descendant that ignores the close and keeps calling the console can keep it busy too. If that lasts for 5 s of quiet after the close, output fails with `TimeoutException` instead of ending as if it were complete.
 - **Windows: descendants the child left behind do not delay the end.** The console host waits 5 s for each one that does not handle the close, one after another. It has nothing to write meanwhile, so output ends about 0.3 s after the exit. On an in-box ConPTY without `ReleasePseudoConsole` it ends just over 1 s after the close, because that host sends its last frame during the close.
 - Where MiniPty cannot find the host's process, quiet alone ends output, and output that a slow host still holds is lost.
 - Output that fills the session's buffer while nobody reads holds back end of output until a consumer reads. That consumer then gets all of it ([Backpressure](core_session.md#backpressure)).
@@ -203,7 +203,7 @@ Output that ends before exit:
 | Session disposed while output streams | `ObjectDisposedException`. |
 | `ExitTimeout` exceeded (one-shot) | `TimeoutException`. |
 | Output drain or reader close timeout (one-shot) | `TimeoutException`. |
-| Windows console host held back or hung for 5 s after the close | `TimeoutException` from the output consumer, after the output that did arrive. |
+| Windows console host hung, held back, or kept busy for 5 s after the close | `TimeoutException` from the output consumer, after the output that did arrive. |
 | Output past `MaxOutputBytes`, or output that cannot be collected (one-shot) | The child is killed, then `IOException` ([Output limit](completion.md#output-limit)). |
 
 | Platform | Start failure code | Cause |

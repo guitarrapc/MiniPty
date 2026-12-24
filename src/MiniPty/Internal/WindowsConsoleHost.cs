@@ -18,10 +18,20 @@ internal sealed unsafe partial class WindowsConsoleHost : SafeHandleZeroOrMinusO
     private const uint StateTerminated = 4;
     private const uint StateWaiting = 5;
 
-    // The KWAIT_REASON values of a thread that has work but is suspended or waits for memory: FreePage, PageIn,
-    // PoolAllocation, Suspended, their Wr counterparts, WrVirtualMemory, and WrPageOut.
-    private const uint HeldBackReasons =
-        1u << 1 | 1u << 2 | 1u << 3 | 1u << 5 | 1u << 8 | 1u << 9 | 1u << 10 | 1u << 12 | 1u << 18 | 1u << 19;
+    // The KWAIT_REASON values of a thread that has work but is kept from it. A reason missing here can lose output, and one
+    // too many can only delay its end. Hosts with nothing to do showed Executive, UserRequest, WrUserRequest, WrQueue, and
+    // WrAlertByThreadId on build 26300.
+    private const ulong HeldBackReasons =
+        // Suspended: Suspended, WrSuspended.
+        1ul << 5 | 1ul << 12
+        // Waits for memory: FreePage, PageIn, PoolAllocation, their Wr counterparts, WrVirtualMemory, WrPageOut,
+        // WrProcessInSwap, WrCalloutStack, WrPhysicalFault, WrMdlCache.
+        | 1ul << 1 | 1ul << 2 | 1ul << 3 | 1ul << 8 | 1ul << 9 | 1ul << 10 | 1ul << 18 | 1ul << 19 | 1ul << 23 | 1ul << 25 | 1ul << 39 | 1ul << 41
+        // Over its CPU limit: WrCpuRateControl. A process capped at 1% showed ready threads instead on build 26300.
+        | 1ul << 24
+        // Inside the kernel, waits for another thread: WrResource, WrPushLock, WrMutex, WrFastMutex, WrGuardedMutex,
+        // WrRundown, WrRcu.
+        | 1ul << 27 | 1ul << 28 | 1ul << 29 | 1ul << 34 | 1ul << 35 | 1ul << 36 | 1ul << 42;
 
     private WindowsConsoleHost(IntPtr process) : base(ownsHandle: true) => SetHandle(process);
 
@@ -64,7 +74,7 @@ internal sealed unsafe partial class WindowsConsoleHost : SafeHandleZeroOrMinusO
                 if (info.ThreadState == StateTerminated)
                     continue;
 
-                if (info.ThreadState != StateWaiting || (info.WaitReason < 32 && (HeldBackReasons >> (int)info.WaitReason & 1) != 0))
+                if (info.ThreadState != StateWaiting || (info.WaitReason < 64 && (HeldBackReasons >> (int)info.WaitReason & 1) != 0))
                     return -1;
 
                 threads++;
