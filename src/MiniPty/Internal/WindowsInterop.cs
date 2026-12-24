@@ -22,6 +22,10 @@ internal static partial class WindowsInterop
         IntPtr lpNumberOfBytesRead,
         NativeOverlapped* lpOverlapped);
 
+    /// <summary>Returns zero when <paramref name="process"/> is not a process handle.</summary>
+    [LibraryImport("kernel32.dll")]
+    internal static partial uint GetProcessId(IntPtr process);
+
     /// <summary>For a handle the caller has already pinned. A null overlapped pointer cancels all of this process's I/O on it.</summary>
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

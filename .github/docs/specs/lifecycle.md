@@ -166,7 +166,8 @@ How disposal ends a running child ([Disposal](../references/pty_crossplatform.md
 **End of output never waits for an unrelated process.**
 
 - Where the transport stays open after the child exits, the post-exit drain closes it once output has been quiet for 100 ms.
-- Where the close does not end output either, output ends after another 100 ms of quiet once the close is done. This happens on Windows when another process holds ConPTY's output pipe open. On an in-box ConPTY without `ReleasePseudoConsole`, the close is done when it returns, or 1 s after the request.
+- Where the close does not end output either, output ends after another 100 ms of quiet, on Windows only once the console host has exited. This happens on Windows when another process holds ConPTY's output pipe open.
+- **Windows: a console host that still runs keeps output open.** It may still have the child's last output to write, however long it has been quiet. If it stays quiet for 10 s after the close without exiting, output fails with `TimeoutException` instead of ending as if it were complete. A one-shot completion usually fails first, at `OutputReaderCloseTimeout`. A descendant that does not handle the close keeps the host for the 5 s Windows gives it, so output ends about 5 s after the exit there. Where MiniPty cannot find the host's process, quiet alone ends output.
 - Output that fills the session's buffer while nobody reads holds back end of output until a consumer reads. That consumer then gets all of it ([Backpressure](core_session.md#backpressure)).
 - Output the child left in the terminal at exit is not lost to a consumer that has stopped reading, except in the FreeBSD cases below.
 
@@ -200,6 +201,7 @@ Output that ends before exit:
 | Session disposed while output streams | `ObjectDisposedException`. |
 | `ExitTimeout` exceeded (one-shot) | `TimeoutException`. |
 | Output drain or reader close timeout (one-shot) | `TimeoutException`. |
+| Windows console host quiet for 10 s after the close without exiting | `TimeoutException` from the output consumer, after the output that did arrive. |
 | Output past `MaxOutputBytes`, or output that cannot be collected (one-shot) | The child is killed, then `IOException` ([Output limit](completion.md#output-limit)). |
 
 | Platform | Start failure code | Cause |

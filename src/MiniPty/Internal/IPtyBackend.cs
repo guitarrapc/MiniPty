@@ -115,12 +115,17 @@ internal interface IPtyBackend : IDisposable
     /// </summary>
     public bool CloseSendsHeldOutput { get; }
     /// <summary>
-    /// Whether the close returns only once the transport's host has exited, and the backend then reports that to the pump
-    /// (<see cref="PtyOutputPump.OnTransportCloseReturned"/>). The host writes its frame during such a close, so the
-    /// post-exit drain counts the close as done only when it returns, or <see cref="PtyOutputPump.CloseReturnWaitMs"/>
-    /// after the request. True only for an in-box ConPTY without <c>ReleasePseudoConsole</c>.
+    /// Whether the backend tells the pump when the transport's host has exited
+    /// (<see cref="PtyOutputPump.OnTransportHostExited"/>). A host that still runs can still write, however long reads have
+    /// been quiet, so the post-exit drain then ends output itself only after that exit. It must have its final value when
+    /// <see cref="CloseOutputTransport"/> returns. True for ConPTY, except where the console host could not be watched.
     /// </summary>
-    public bool CloseWaitsForHost { get; }
+    public bool ReportsHostExit { get; }
+    /// <summary>
+    /// How long, in milliseconds, reads may stay quiet after the close while the host still runs
+    /// (<see cref="ReportsHostExit"/>) before output fails with <see cref="TimeoutException"/>. A scripted backend shortens it.
+    /// </summary>
+    public int HostExitTimeoutMs => PtyOutputPump.DefaultHostExitTimeoutMs;
     /// <summary>Gets whether the transport was closed, after which reads report end of output without blocking.</summary>
     public bool IsOutputClosed { get; }
     /// <summary>

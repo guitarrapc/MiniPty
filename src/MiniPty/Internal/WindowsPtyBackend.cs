@@ -494,6 +494,8 @@ internal static class WindowsPtyBackend
         // The session's pump. Disposal waits for its stop before closing a legacy host's output, and a legacy host's
         // close reports its return to it.
         private PtyOutputPump? _pump;
+        // The pump learns when the console host exits.
+        private volatile bool _hostExitReported;
 
         // Input queue and overlapped write state (see InputState), created on the first write. Guarded by lock (this),
         // which also orders EOF bytes and the pipe's close with writes; locking the instance itself, which is never
@@ -1272,15 +1274,14 @@ internal static class WindowsPtyBackend
             if (_hpcClosed)
                 return;
 
-            // A legacy host writes its frame during the close, which returns only once the host has exited. The pump
-            // waits for that return, for PtyOutputPump.CloseReturnWaitMs at most, before it ends output itself
-            // (CloseWaitsForHost).
-            if (_legacyHost && Volatile.Read(ref _pump) is { } pump)
+            // The host may still have output to write, however long the pipe has been quiet, so the pump waits for the
+            // host's exit before it ends output itself (ReportsHostExit).
+            if (Volatile.Read(ref _pump) is { } pump)
             {
-                _hpc.ObserveCloseReturn(pump);
+                _hostExitReported = _hpc.ObserveHostExit(pump);
                 // A disposal that ran since the check above has already dropped the pump, and must not miss this one.
                 if (Volatile.Read(ref _disposed))
-                    _hpc.StopObservingCloseReturn();
+                    _hpc.StopObservingHostExit();
             }
 
             CloseTransport(InputOutputEnded);
@@ -1308,10 +1309,10 @@ internal static class WindowsPtyBackend
         public bool CloseSendsHeldOutput => _legacyHost;
 
         /// <summary>
-        /// A legacy host's close waits until the host exits. It reports its return to the pump
-        /// (<see cref="CloseOutputTransport"/>).
+        /// Set by <see cref="CloseOutputTransport"/>, the first point where the pump needs it, so a session whose host ends
+        /// its output, as nearly all do, never pays for a second wait.
         /// </summary>
-        public bool CloseWaitsForHost => _legacyHost;
+        public bool ReportsHostExit => _hostExitReported;
 
         /// <summary>Reads output on the completion-port loop that every session shares, holding no thread of its own.</summary>
         public void StartOutput(PtyOutputPump pump)
@@ -1340,7 +1341,7 @@ internal static class WindowsPtyBackend
             // Queued writes fail now, on the disposing thread, without waiting for a write in flight.
             CloseTransport(InputDisposed);
             // A close that never returns keeps its wait for good, but not the session's pump.
-            _hpc.StopObservingCloseReturn();
+            _hpc.StopObservingHostExit();
             if (_legacyHost)
                 DeferOutputClose();
             else
@@ -1854,25 +1855,71 @@ internal static class WindowsPtyBackend
     /// worker for as long as the host takes to exit, and the drain's ticks and callers' continuations run there. The
     /// out-of-band close and the in-box one from build 26100 return without waiting for the host, so they run on the
     /// thread pool. No thread waits for the close. A close that waits for the host reports its return to the session's
-    /// pump instead (<see cref="ObserveCloseReturn"/>), since the host writes its frame during the close.
+    /// pump instead (<see cref="ObserveHostExit"/>), since the host writes its frame during the close.
     /// </remarks>
     private class SafePseudoConsoleHandle : SafeHandle, IThreadPoolWorkItem, IWindowsExitObserver
     {
-        // The pump told when a close that waits for the host returns. Set before the close starts. Disposal drops it, so a
-        // close that never returns does not keep the session alive.
-        private PtyOutputPump? _closeReturnPump;
+        // The pump told when the console host exits. Set before the close starts. Disposal drops it, so a host that never
+        // exits does not keep the session alive.
+        private PtyOutputPump? _hostExitPump;
 
         public SafePseudoConsoleHandle(IntPtr value) : base(IntPtr.Zero, ownsHandle: true) => SetHandle(value);
 
         /// <summary>
-        /// Makes <paramref name="pump"/> the pump that learns when a close that waits for the host
-        /// (<see cref="CloseWaitsForHost"/>) returns, which is when the host has exited. Call it before the close. A close
-        /// that does not wait never reports.
+        /// Makes <paramref name="pump"/> the pump that learns when the console host exits. Call it before the close. A close
+        /// that waits for the host (<see cref="CloseWaitsForHost"/>) reports as it returns. For any other, this watches the
+        /// host's process, which holds no thread. Returns <see langword="false"/> when the host cannot be watched, and the
+        /// pump then never learns of its exit.
         /// </summary>
-        public void ObserveCloseReturn(PtyOutputPump pump) => Interlocked.Exchange(ref _closeReturnPump, pump);
+        public bool ObserveHostExit(PtyOutputPump pump)
+        {
+            Interlocked.Exchange(ref _hostExitPump, pump);
+            if (CloseWaitsForHost)
+                return true;
 
-        /// <summary>Stops telling the pump about the close's return. Disposal calls it.</summary>
-        public void StopObservingCloseReturn() => Volatile.Write(ref _closeReturnPump, null);
+            var pinned = false;
+            try
+            {
+                DangerousAddRef(ref pinned);
+                var host = ConsoleHostProcess(handle);
+                if (host == IntPtr.Zero)
+                    return false;
+
+                // It duplicates the handle, so the close may close the original. A host that has exited reports at once.
+                WindowsExitWatcher.Register(host, this);
+                return true;
+            }
+            catch (Exception)
+            {
+                // Closed meanwhile, or the wait could not be created. Closing the transport must not fail for it.
+                return false;
+            }
+            finally
+            {
+                if (pinned)
+                    DangerousRelease();
+            }
+        }
+
+        /// <summary>Stops telling the pump about the host's exit. Disposal calls it.</summary>
+        public void StopObservingHostExit() => Volatile.Write(ref _hostExitPump, null);
+
+        /// <summary>
+        /// The console host's process handle, which the pseudo-console owns, or zero when it cannot be found.
+        /// </summary>
+        /// <remarks>
+        /// No API returns it. An <c>HPCON</c> points to the <c>PseudoConsole</c> structure of <c>winconpty.h</c> in the
+        /// Windows Terminal sources: the signal pipe, the console reference, and the host's process, one handle each, in the
+        /// in-box ConPTY and the out-of-band one alike. Windows does not document that layout, so the value is used only
+        /// when it is a process handle.
+        /// </remarks>
+        private static unsafe IntPtr ConsoleHostProcess(IntPtr pseudoConsole)
+        {
+            const int HostProcessIndex = 2;
+
+            var host = ((IntPtr*)pseudoConsole)[HostProcessIndex];
+            return host != IntPtr.Zero && WindowsInterop.GetProcessId(host) != 0 ? host : IntPtr.Zero;
+        }
 
         public override bool IsInvalid => handle == IntPtr.Zero;
 
@@ -1912,13 +1959,13 @@ internal static class WindowsPtyBackend
         {
             ClosePseudoConsole();
             if (CloseWaitsForHost)
-                ReportCloseReturned();
+                ReportHostExited();
         }
 
-        // The close thread has ended, so the close has returned. WindowsExitWatcher names its callback for a process.
-        void IWindowsExitObserver.OnProcessExited() => ReportCloseReturned();
+        // The host has exited, or the thread of a close that waits for it has ended.
+        void IWindowsExitObserver.OnProcessExited() => ReportHostExited();
 
-        private void ReportCloseReturned() => Volatile.Read(ref _closeReturnPump)?.OnTransportCloseReturned();
+        private void ReportHostExited() => Volatile.Read(ref _hostExitPump)?.OnTransportHostExited();
 
         /// <summary>
         /// Closes on a new thread that runs no managed code, or returns false when the system cannot create one. The
@@ -1937,7 +1984,7 @@ internal static class WindowsPtyBackend
             if (thread == IntPtr.Zero)
                 return false;
 
-            if (Volatile.Read(ref _closeReturnPump) is not null)
+            if (Volatile.Read(ref _hostExitPump) is not null)
                 WatchCloseThread(thread);
 
             WindowsInterop.CloseHandle(thread);
@@ -1952,8 +1999,8 @@ internal static class WindowsPtyBackend
             }
             catch (Exception)
             {
-                // Releasing a handle must not throw. Unwatched, the close counts as done PtyOutputPump.CloseReturnWaitMs
-                // after the request. Reporting a return that has not happened would let the drain end output before the
+                // Releasing a handle must not throw. Unwatched, only the pipe's break ends output, or the pump's timeout for
+                // a host that hangs. Reporting an exit that has not happened would let the drain end output before the
                 // host's frame.
             }
         }

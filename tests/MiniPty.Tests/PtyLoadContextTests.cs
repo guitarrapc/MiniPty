@@ -67,7 +67,7 @@ public sealed class PtyLoadContextTests
     {
         var other = new OtherLoad(nameof(SessionsInTwoLoadContextsAllReadTheirOwnOutput));
         var sessions = new List<IAsyncDisposable>();
-        var results = new List<(string Marker, Task<string> Output)>();
+        var results = new List<(string Marker, Task<string> Output, object Session)>();
         try
         {
             for (var i = 0; i < PerContext; i++)
@@ -75,7 +75,7 @@ public sealed class PtyLoadContextTests
                 var marker = $"minipty-other-load-{i}";
                 var session = other.Start(ShortChild(marker));
                 sessions.Add((IAsyncDisposable)session);
-                results.Add((marker, OtherLoad.CompleteAsync(session)));
+                results.Add((marker, OtherLoad.CompleteAsync(session), session));
             }
 
             for (var i = 0; i < PerContext; i++)
@@ -83,16 +83,16 @@ public sealed class PtyLoadContextTests
                 var marker = $"minipty-this-load-{i}";
                 var session = Pty.Start(ShortChild(marker));
                 sessions.Add(session);
-                results.Add((marker, CompleteAsync(session)));
+                results.Add((marker, CompleteAsync(session), session));
             }
 
             await Task.WhenAll(results.Select(r => r.Output)).WaitAsync(Timeout);
-            foreach (var (marker, output) in results)
+            foreach (var (marker, output, session) in results)
             {
                 // ConPTY puts the command line, marker and all, in a window title sequence; only the echo counts.
                 var text = Regex.Replace(await output, "\x1b\\][^\x07\x1b]*(\x07|\x1b\\\\)", "");
-                await Assert.That(text).Contains(marker);
-                foreach (var (otherMarker, _) in results)
+                await Assert.That(text).Contains(marker).Because(DescribeEnd(session));
+                foreach (var (otherMarker, _, _) in results)
                 {
                     if (otherMarker != marker)
                         await Assert.That(text).DoesNotContain(otherMarker);
@@ -117,6 +117,18 @@ public sealed class PtyLoadContextTests
 
         // Unix children sleep a little, so they all exit at once while every session is registered.
         return new PtyStartInfo { FileName = "sh", Arguments = ["-c", marker is null ? "sleep 0.5" : $"sleep 0.5; echo {marker}"] };
+    }
+
+    /// <summary>
+    /// How <paramref name="session"/>, of either load, ended its output. Lost output with neither a close nor a forced end
+    /// was lost by the console host or on the pipe, not by the post-exit drain.
+    /// </summary>
+    private static string DescribeEnd(object session)
+    {
+        const BindingFlags Internal = BindingFlags.Instance | BindingFlags.NonPublic;
+        var pump = session.GetType().GetProperty(nameof(PtySession.OutputPump), Internal)!.GetValue(session)!;
+        object? Read(string name) => pump.GetType().GetProperty(name, Internal)!.GetValue(pump);
+        return $"the session's close was requested: {Read("IsCloseRequested")}, and its end forced: {Read("IsEndOfOutputForced")}";
     }
 
     private static async Task<string> CompleteAsync(PtySession session) =>
