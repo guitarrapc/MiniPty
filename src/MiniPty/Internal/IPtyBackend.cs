@@ -117,7 +117,8 @@ internal interface IPtyBackend : IDisposable
     /// <summary>
     /// Whether the backend tells the pump when the transport's host has exited
     /// (<see cref="PtyOutputPump.OnTransportHostExited"/>). A host that still runs can still write, however long reads have
-    /// been quiet, so the post-exit drain then ends output itself only after that exit. It must have its final value when
+    /// been quiet, so the post-exit drain then ends output itself only after that exit, or once the host is at rest
+    /// (<see cref="HostRestStamp"/>). It must have its final value when
     /// <see cref="CloseOutputTransport"/> returns. True for ConPTY, except where the console host could not be watched.
     /// </summary>
     public bool ReportsHostExit { get; }
@@ -126,6 +127,12 @@ internal interface IPtyBackend : IDisposable
     /// (<see cref="ReportsHostExit"/>) before output fails with <see cref="TimeoutException"/>. A scripted backend shortens it.
     /// </summary>
     public int HostExitTimeoutMs => PtyOutputPump.DefaultHostExitTimeoutMs;
+    /// <summary>
+    /// While the host runs (<see cref="ReportsHostExit"/>): a value that changes whenever the host has run, or -1 while it
+    /// has work to do or is kept from doing it. Two equal samples mean that it did nothing in between because it had
+    /// nothing to do. A scripted backend's host is never at rest unless it says so.
+    /// </summary>
+    public long HostRestStamp => -1;
     /// <summary>Gets whether the transport was closed, after which reads report end of output without blocking.</summary>
     public bool IsOutputClosed { get; }
     /// <summary>

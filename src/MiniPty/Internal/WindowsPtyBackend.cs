@@ -1314,6 +1314,8 @@ internal static class WindowsPtyBackend
         /// </summary>
         public bool ReportsHostExit => _hostExitReported;
 
+        public long HostRestStamp => _hpc.HostRestStamp;
+
         /// <summary>Reads output on the completion-port loop that every session shares, holding no thread of its own.</summary>
         public void StartOutput(PtyOutputPump pump)
         {
@@ -1862,6 +1864,8 @@ internal static class WindowsPtyBackend
         // The pump told when the console host exits. Set before the close starts. Disposal drops it, so a host that never
         // exits does not keep the session alive.
         private PtyOutputPump? _hostExitPump;
+        // The console host, from ObserveHostExit until its exit or disposal. Null as well where it cannot be found.
+        private volatile WindowsConsoleHost? _host;
 
         public SafePseudoConsoleHandle(IntPtr value) : base(IntPtr.Zero, ownsHandle: true) => SetHandle(value);
 
@@ -1874,14 +1878,17 @@ internal static class WindowsPtyBackend
         public bool ObserveHostExit(PtyOutputPump pump)
         {
             Interlocked.Exchange(ref _hostExitPump, pump);
-            if (CloseWaitsForHost)
-                return true;
-
             var pinned = false;
             try
             {
                 DangerousAddRef(ref pinned);
                 var host = ConsoleHostProcess(handle);
+                if (host != IntPtr.Zero)
+                    _host = WindowsConsoleHost.TryOpen(host);
+
+                if (CloseWaitsForHost)
+                    return true;
+
                 if (host == IntPtr.Zero)
                     return false;
 
@@ -1892,7 +1899,7 @@ internal static class WindowsPtyBackend
             catch (Exception)
             {
                 // Closed meanwhile, or the wait could not be created. Closing the transport must not fail for it.
-                return false;
+                return CloseWaitsForHost;
             }
             finally
             {
@@ -1902,7 +1909,17 @@ internal static class WindowsPtyBackend
         }
 
         /// <summary>Stops telling the pump about the host's exit. Disposal calls it.</summary>
-        public void StopObservingHostExit() => Volatile.Write(ref _hostExitPump, null);
+        public void StopObservingHostExit()
+        {
+            Volatile.Write(ref _hostExitPump, null);
+            Interlocked.Exchange(ref _host, null)?.Dispose();
+        }
+
+        /// <summary>
+        /// See <see cref="IPtyBackend.HostRestStamp"/>. A constant where the host cannot be found, so that quiet alone ends
+        /// output there, as it does where its exit cannot be watched.
+        /// </summary>
+        public long HostRestStamp => _host is { } host ? host.GetRestStamp() : 0;
 
         /// <summary>
         /// The console host's process handle, which the pseudo-console owns, or zero when it cannot be found.
@@ -1965,7 +1982,12 @@ internal static class WindowsPtyBackend
         // The host has exited, or the thread of a close that waits for it has ended.
         void IWindowsExitObserver.OnProcessExited() => ReportHostExited();
 
-        private void ReportHostExited() => Volatile.Read(ref _hostExitPump)?.OnTransportHostExited();
+        private void ReportHostExited()
+        {
+            // Before the host's handle goes: without it the host would look at rest.
+            Volatile.Read(ref _hostExitPump)?.OnTransportHostExited();
+            Interlocked.Exchange(ref _host, null)?.Dispose();
+        }
 
         /// <summary>
         /// Closes on a new thread that runs no managed code, or returns false when the system cannot create one. The

@@ -49,7 +49,7 @@ internal interface IPtyOutputWaiter
 /// <see cref="DefaultPostExitQuietMs"/> (one-shot completion also bounds this by its grace and close timeouts). When
 /// even the close does not end the transport, because another process holds ConPTY's output pipe open, the
 /// pump ends output itself once reads have been quiet for the same interval after the close and the console host has
-/// exited (<see cref="OnTransportHostExited"/>).
+/// exited (<see cref="OnTransportHostExited"/>) or is at rest (<see cref="IsHostAtRest"/>).
 /// </para>
 /// <para>
 /// <b>Lifetime.</b> The ring is taken from the pool when the driver first reads into it (<see cref="HoldRing"/>), and
@@ -87,9 +87,12 @@ internal sealed class PtyOutputPump : IValueTaskSource
     /// <summary>
     /// How long reads may stay quiet after the close while the host still runs, before output fails
     /// (<see cref="IPtyBackend.HostExitTimeoutMs"/>). It only finds a host that hangs, and never decides that output is
-    /// complete. Windows gives a console client 5 s to handle the close, so it is longer than that.
+    /// complete. A shorter one tells the caller of a hang sooner, and fails more hosts that a loaded machine only delays.
     /// </summary>
-    internal const int DefaultHostExitTimeoutMs = 10_000;
+    internal const int DefaultHostExitTimeoutMs = 5_000;
+
+    /// <summary>How long the host must have done nothing before it counts as at rest (<see cref="IsHostAtRest"/>).</summary>
+    internal const int HostRestMs = 50;
 
     private const int FlagProducerFinished = 1;
     private const int FlagSessionDisposed = 2;
@@ -108,6 +111,9 @@ internal sealed class PtyOutputPump : IValueTaskSource
     private const int RingKept = 2;
 
     private readonly IPtyBackend _backend;
+    // The last sample of the host and when it was first seen. Only drain ticks touch them, one at a time.
+    private long _hostRestStamp = -1;
+    private long _hostRestTick;
     // A second concurrent stop waiter falls back to a task; the first uses the allocation-free slot below.
     private TaskCompletionSource? _stoppedFallback;
     // The last ring taken. Not cleared when it goes back to the pool: the consumer reads it only while output is unread,
@@ -458,7 +464,7 @@ internal sealed class PtyOutputPump : IValueTaskSource
     {
         // Whatever the driver could still read has been delivered; the error says that more may be missing.
         if (error is null && (Volatile.Read(ref _flags) & FlagHostExitTimedOut) != 0)
-            error = new TimeoutException("The console host did not exit after its pseudo-console was closed, so PTY output may be incomplete.");
+            error = new TimeoutException("The console host stopped responding after the child exited, so PTY output may be incomplete.");
 
         if (error is not null && !IsSessionDisposed)
             _error = error;
@@ -804,14 +810,17 @@ internal sealed class PtyOutputPump : IValueTaskSource
         // reads cancels nothing.
         //
         // Quiet alone does not tell a held pipe from a host that has not run yet: on a loaded machine a host held back for
-        // 300 ms lost the child's last output. So where the backend reports the host's exit, only that exit allows the
-        // forced end, as everything the host wrote is in the pipe then. A host that stays quiet far longer without exiting
-        // is taken to hang, and output then fails instead of ending as if it were complete.
+        // 300 ms lost the child's last output. So where the backend reports the host's exit, the forced end needs that exit,
+        // as everything the host wrote is in the pipe then, or a host at rest. The second is for descendants the child left
+        // behind: the host ends them one at a time, and waits 5 s for each that does not handle the close. A host that is
+        // neither for far longer is taken to hang, and output then fails instead of ending as if it were complete.
         var hostRuns = _backend.ReportsHostExit && (Volatile.Read(ref _flags) & FlagHostExited) == 0;
         var closeTick = Volatile.Read(ref _closeRequestedTick);
-        if (hostRuns ? IsQuietSince(now, closeTick, _backend.HostExitTimeoutMs) : IsQuietSince(now, closeTick))
+        var forced = (flags & FlagEndOfOutputForced) != 0;
+        var ends = forced || (IsQuietSince(now, closeTick) && (!hostRuns || IsHostAtRest(now, closeTick)));
+        if (ends || (hostRuns && IsQuietSince(now, closeTick, _backend.HostExitTimeoutMs)))
         {
-            if (hostRuns)
+            if (!ends)
                 SetFlag(FlagHostExitTimedOut);
 
             SetFlag(FlagEndOfOutputForced);
@@ -830,6 +839,32 @@ internal sealed class PtyOutputPump : IValueTaskSource
         }
 
         return sink.CheckCloseTimeout(now, closeTick, this);
+    }
+
+    /// <summary>
+    /// Whether the host, which still runs, has done nothing for <see cref="HostRestMs"/> because it had nothing to do
+    /// (<see cref="IPtyBackend.HostRestStamp"/>). It is then taken to have written all it has.
+    /// </summary>
+    /// <remarks>
+    /// An inference: Windows does not promise that a console host whose threads all wait holds no output. It rests on two
+    /// facts. The child's writes reach the host before the child can exit, and a host that has not got to them is ready to
+    /// run or suspended, not waiting for work. The interval covers the few milliseconds for which the host's renderer
+    /// waits to join updates. The measurements are in End of output, <c>.github/docs/references/pty_crossplatform.md</c>.
+    /// </remarks>
+    private bool IsHostAtRest(long now, long closeTick)
+    {
+        // The close itself makes this host send a frame, so it gets the time the close was always given there.
+        if (_backend.CloseSendsHeldOutput && now - closeTick < CloseReturnWaitMs)
+            return false;
+
+        var stamp = _backend.HostRestStamp;
+        if (stamp >= 0 && stamp == _hostRestStamp)
+            return now - _hostRestTick >= HostRestMs;
+
+        _hostRestStamp = stamp;
+        // Read after the sample, so that the interval is never counted longer than it was.
+        _hostRestTick = Environment.TickCount64;
+        return false;
     }
 
     /// <summary>

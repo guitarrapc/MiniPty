@@ -17,7 +17,7 @@ namespace MiniPty.Internal;
 /// </remarks>
 internal static unsafe partial class WindowsExitWatcher
 {
-    private const uint DuplicateSameAccess = 0x00000002;
+    internal const uint DuplicateSameAccess = 0x00000002;
 
     /// <summary>
     /// Starts watching <paramref name="processHandle"/>. <paramref name="onExited"/> runs on a native thread-pool
@@ -80,11 +80,11 @@ internal static unsafe partial class WindowsExitWatcher
     }
 
     [LibraryImport("kernel32.dll")]
-    private static partial IntPtr GetCurrentProcess();
+    internal static partial IntPtr GetCurrentProcess();
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool DuplicateHandle(
+    internal static partial bool DuplicateHandle(
         IntPtr hSourceProcessHandle,
         IntPtr hSourceHandle,
         IntPtr hTargetProcessHandle,

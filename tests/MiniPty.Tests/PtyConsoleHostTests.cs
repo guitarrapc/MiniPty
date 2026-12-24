@@ -1,4 +1,6 @@
 ﻿using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -280,6 +282,101 @@ public sealed class PtyConsoleHostTests
     }
 
     /// <summary>
+    /// Descendants that do not return from the console close do not hold up the end of output or fail it. The console host
+    /// ends them one at a time and waits 5 s for each, so waiting for its exit took 5 s for one and failed with two. Both
+    /// still run here when output ends.
+    /// </summary>
+    [Test]
+    [NotInParallel]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    public async Task OutputEndsWhileDescendantsIgnoreTheClose(bool outOfBand, bool oneShot)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var self = Environment.ProcessPath!;
+        var descendants = new List<IntPtr>();
+        // The variable holds the quoted path, which needs a title before it, so that no quotes go through cmd's /c.
+        await using var session = Pty.Start(WindowsCommand("start %MINIPTY_TEST_SELF%& start %MINIPTY_TEST_SELF%& set /p LINE=& echo LASTLINE") with
+        {
+            ConPty = outOfBand ? ConPtyLibrary.TryLoadFromApplicationDirectory() : null,
+            Environment = new Dictionary<string, string?> { [IgnoreCloseVariable] = "1", ["MINIPTY_TEST_SELF"] = $"\"\" /b \"{self}\"" },
+        });
+        try
+        {
+            var output = new StringBuilder();
+            using var cts = new CancellationTokenSource(Timeout);
+            await using (var reader = session.ReadOutputAsync(cts.Token).GetAsyncEnumerator())
+            {
+                while (output.ToString().Split("IGNORES_CLOSE").Length < 3)
+                {
+                    await Assert.That(await reader.MoveNextAsync()).IsTrue();
+                    output.Append(Encoding.UTF8.GetString(reader.Current.Data.Span));
+                }
+            }
+
+            foreach (var id in ChildrenOf((uint)session.ProcessId, Path.GetFileName(self)))
+                descendants.Add(OpenProcess(Synchronize | Terminate, false, id));
+
+            await Assert.That(descendants.Count).IsEqualTo(2);
+            await session.WriteInputAsync("\r");
+            if (oneShot)
+            {
+                output.Append((await session.CompleteAsync().WaitAsync(Timeout)).GetTextString());
+            }
+            else
+            {
+                await foreach (var chunk in session.ReadOutputAsync(cts.Token))
+                    output.Append(Encoding.UTF8.GetString(chunk.Data.Span));
+            }
+
+            var running = descendants.Count(static d => WaitForSingleObject(d, 0) != WaitObject0);
+            await Assert.That(output.ToString()).Contains("LASTLINE");
+            await Assert.That(running).IsEqualTo(2);
+        }
+        finally
+        {
+            foreach (var descendant in descendants)
+            {
+                TerminateProcess(descendant, 1);
+                Close(descendant);
+            }
+        }
+    }
+
+    private const string IgnoreCloseVariable = "MINIPTY_TEST_IGNORE_CLOSE";
+
+    /// <summary>
+    /// Turns this executable, started with <see cref="IgnoreCloseVariable"/>, into a descendant whose handler for the console
+    /// close does not return. It ends itself after 30 s if nothing else does.
+    /// </summary>
+    [ModuleInitializer]
+    [SuppressMessage("Usage", "CA2255:The 'ModuleInitializer' attribute should not be used in libraries", Justification = "Only the test executable runs it.")]
+    internal static unsafe void IgnoreCloseWhenAsked()
+    {
+        if (Environment.GetEnvironmentVariable(IgnoreCloseVariable) is null)
+            return;
+
+        SetConsoleCtrlHandler(&NeverReturn, true);
+        System.Console.WriteLine("IGNORES_CLOSE");
+        Thread.Sleep(30_000);
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static int NeverReturn(uint controlType)
+    {
+        Thread.Sleep(System.Threading.Timeout.Infinite);
+        return 1;
+    }
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern unsafe bool SetConsoleCtrlHandler(delegate* unmanaged[Stdcall]<uint, int> handler, [MarshalAs(UnmanagedType.Bool)] bool add);
+
+    /// <summary>
     /// Duplicates <paramref name="host"/>'s standard output into this process. The handle value is read from the host's
     /// process parameters (<c>RTL_USER_PROCESS_PARAMETERS.StandardOutput</c>, through its PEB), at their offsets in a
     /// 64-bit process.
@@ -319,7 +416,9 @@ public sealed class PtyConsoleHostTests
     /// The console host processes whose parent is this process: ConPTY starts a session's console host from the process
     /// that creates the pseudo-console. The in-box one is conhost.exe.
     /// </summary>
-    internal static HashSet<uint> ConsoleHostChildren(string image = "conhost.exe")
+    internal static HashSet<uint> ConsoleHostChildren(string image = "conhost.exe") => ChildrenOf((uint)Environment.ProcessId, image);
+
+    private static HashSet<uint> ChildrenOf(uint parent, string image)
     {
         const uint SnapProcess = 0x00000002;
 
@@ -329,12 +428,11 @@ public sealed class PtyConsoleHostTests
 
         try
         {
-            var self = (uint)Environment.ProcessId;
             var children = new HashSet<uint>();
             var entry = new ProcessEntry { dwSize = (uint)Marshal.SizeOf<ProcessEntry>() };
             for (var more = Process32FirstW(snapshot, ref entry); more; more = Process32NextW(snapshot, ref entry))
             {
-                if (entry.th32ParentProcessID == self && string.Equals(entry.szExeFile, image, StringComparison.OrdinalIgnoreCase))
+                if (entry.th32ParentProcessID == parent && string.Equals(entry.szExeFile, image, StringComparison.OrdinalIgnoreCase))
                     children.Add(entry.th32ProcessID);
             }
 
